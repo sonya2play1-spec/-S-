@@ -19,12 +19,40 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 345
     steps:
-      - name: Checkout the fork
+      - name: Checkout the fork without LFS smudge
         uses: actions/checkout@v4
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
         with:
           fetch-depth: 1
-          lfs: true
+          lfs: false
           persist-credentials: false
+
+      - name: Restore Blender LFS assets from upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          git lfs install --local
+          git lfs env
+          if ! git -c lfs.url=https://projects.blender.org/blender/blender.git/info/lfs lfs fetch origin HEAD > "$RUNNER_TEMP/lfs-blender.log" 2>&1; then
+            echo "::warning::Some objects were unavailable from Blender's official LFS store; trying the port author's store."
+            tail -n 15 "$RUNNER_TEMP/lfs-blender.log"
+            if ! git -c lfs.url=https://github.com/arshlevon/-S-.git/info/lfs lfs fetch origin HEAD > "$RUNNER_TEMP/lfs-port.log" 2>&1; then
+              tail -n 15 "$RUNNER_TEMP/lfs-port.log"
+            fi
+          fi
+          git lfs checkout
+          git lfs ls-files --long > "$RUNNER_TEMP/lfs-status.txt"
+          missing=$(awk '$2 == "-" {n++} END {print n+0}' "$RUNNER_TEMP/lfs-status.txt")
+          echo "LFS pointer files remaining: $missing"
+          if [ "$missing" -ne 0 ]; then
+            awk '$2 == "-" {print}' "$RUNNER_TEMP/lfs-status.txt" | sed -n '1,30p'
+            echo "::error::Required LFS objects still missing; refusing to build incomplete Blender."
+            exit 1
+          fi
+          test -f release/datafiles/startup.blend
+          test "$(wc -c < release/datafiles/startup.blend)" -ge 1024
+          df -h .
 
       - name: Inspect toolchain
         shell: bash
