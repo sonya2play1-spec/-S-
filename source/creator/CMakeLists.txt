@@ -2093,7 +2093,8 @@ elseif(APPLE)
       FILES ${PLATFORM_BUNDLED_LIBRARIES}
       DESTINATION ${TARGETDIR_LIB}
     )
-    if(WITH_APPLE_CROSSPLATFORM)
+    # Unsigned CI packages are signed later by the sideloading tool.
+    if(WITH_APPLE_CROSSPLATFORM AND NOT "${CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED}" STREQUAL "NO")
       message(STATUS "IOS_FIXME: PLATFORM_BUNDLED_LIBRARIES=${PLATFORM_BUNDLED_LIBRARIES}")
       # Ensure dylibs are signed. We extract the codesigning identity from the system and format it correctly for the signing call.
       set(EXTRACT_CODESIGN_IDENTITY_CMD "
