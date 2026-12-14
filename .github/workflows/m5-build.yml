@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: m5-ios-build
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -80,7 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           curl --fail --location --retry 3 --output "$RUNNER_TEMP/ios-libs.tar.xz" 'https://github.com/arshlevon/-S-/releases/download/beta-1.04/lib-ios_arm64.tar.xz'
-          shasum -a 256 "$RUNNER_TEMP/ios-libs.tar.xz"
+          echo "e4abcbf57a8d096e603db3e9b8eb142579297ba86352f3e3aa923ddc0b904e53  $RUNNER_TEMP/ios-libs.tar.xz" | shasum -a 256 -c
           tar -xJf "$RUNNER_TEMP/ios-libs.tar.xz" -C lib
           rm "$RUNNER_TEMP/ios-libs.tar.xz"
           test -d lib/ios_arm64/python
@@ -113,20 +113,25 @@ jobs:
                   print("Relocated:", p.relative_to(root))
                   changes += 1
           print("Relocated dependency metadata files:", changes)
+          if not changes:
+              print("No matching old prefix; package may already be relocatable")
+          for p in root.rglob("*.cmake"):
+              if p.is_file() and not p.is_symlink() and old in p.read_bytes():
+                  raise RuntimeError(f"Unrelocated CMake metadata: {p}")
           PY
 
       - name: Configure original port without Apple signing
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B "$RUNNER_TEMP/build_ios" -G Xcode -DCMAKE_BUILD_TYPE=Release -DAPPLE_TARGET_DEVICE=ios -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
+          cmake -S . -B "$RUNNER_TEMP/build_ios" -G Xcode -DCMAKE_BUILD_TYPE=Release -DAPPLE_TARGET_DEVICE=ios -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO 2>&1 | tee "$RUNNER_TEMP/m5-cmake.log"
           df -h .
 
       - name: Compile and install bundle
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild -project "$RUNNER_TEMP/build_ios/Blender.xcodeproj" -target install -configuration Release -sdk iphoneos -jobs 2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" PRODUCT_BUNDLE_IDENTIFIER=org.m5edition.blender build > "$RUNNER_TEMP/m5-xcode.log" 2>&1 || { tail -n 180 "$RUNNER_TEMP/m5-xcode.log"; exit 1; }
+          xcodebuild -project "$RUNNER_TEMP/build_ios/Blender.xcodeproj" -target install -configuration Release -sdk iphoneos -jobs 2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" PRODUCT_BUNDLE_IDENTIFIER=org.m5edition.blender build 2>&1 | tee "$RUNNER_TEMP/m5-xcode.log" | awk 'NR % 100 == 0 || /error:|fatal error:|BUILD (FAILED|SUCCEEDED)|No space left|Killed|CMake Error/ {print; fflush()}'
           tail -n 50 "$RUNNER_TEMP/m5-xcode.log"
           df -h .
 
@@ -137,6 +142,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/m5-output"
           app="$RUNNER_TEMP/build_ios/bin/Release/Blender.app"
           test -f "$app/Info.plist"
+          executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Info.plist")
+          test -f "$app/$executable"
+          xcrun lipo -archs "$app/$executable" | grep -qw arm64
+          xcrun vtool -show-build "$app/$executable" | tee "$RUNNER_TEMP/m5-platform.log"
+          grep -Eq "platform[[:space:]]+IOS([[:space:]]|$)" "$RUNNER_TEMP/m5-platform.log"
+          test -d "$app/Assets"
           zsh release/ios/tools/package_ipa.sh "$app" "$RUNNER_TEMP/m5-output/Blender-M5.ipa"
           unzip -tq "$RUNNER_TEMP/m5-output/Blender-M5.ipa"
           cd "$RUNNER_TEMP/m5-output"
@@ -150,7 +161,7 @@ jobs:
             ${{ runner.temp }}/m5-output/Blender-M5.ipa
             ${{ runner.temp }}/m5-output/SHA256.txt
           compression-level: 0
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
       - name: Report disk and last build messages
@@ -161,3 +172,18 @@ jobs:
           if [ -f "$RUNNER_TEMP/m5-xcode.log" ]; then
             tail -n 100 "$RUNNER_TEMP/m5-xcode.log"
           fi
+
+      - name: Save diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-M5-diagnostics
+          path: |
+            ${{ runner.temp }}/m5-cmake.log
+            ${{ runner.temp }}/m5-xcode.log
+            ${{ runner.temp }}/m5-platform.log
+            ${{ runner.temp }}/lfs-blender.log
+            ${{ runner.temp }}/lfs-port.log
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 6
