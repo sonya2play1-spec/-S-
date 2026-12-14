@@ -1,0 +1,111 @@
+name: Blender M5 - Experimental unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/m5-build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m5-ios-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 345
+    steps:
+      - name: Checkout the fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          lfs: false
+          persist-credentials: false
+
+      - name: Inspect toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          cmake --version
+          git lfs version
+          df -h .
+
+      - name: Fetch macOS host dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git lfs install --local
+          git submodule update --init --depth 1 --checkout -- lib/macos_arm64
+          git -C lib/macos_arm64 lfs pull
+          test -d lib/macos_arm64/python
+          df -h .
+
+      - name: Fetch iOS libraries for upstream beta 1.04
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/ios-libs.tar.xz" 'https://github.com/arshlevon/-S-/releases/download/beta-1.04/lib-ios_arm64.tar.xz'
+          shasum -a 256 "$RUNNER_TEMP/ios-libs.tar.xz"
+          tar -xJf "$RUNNER_TEMP/ios-libs.tar.xz" -C lib
+          rm "$RUNNER_TEMP/ios-libs.tar.xz"
+          test -d lib/ios_arm64/python
+          df -h .
+          available_kib=$(df -kP . | awk 'NR==2 {print $4}')
+          if [ "$available_kib" -lt 31457280 ]; then
+            echo "::error::Less than 30 GiB free after dependency extraction. Stop before compilation rather than remove Blender features."
+            exit 1
+          fi
+
+      - name: Configure original port without Apple signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B "$RUNNER_TEMP/build_ios" -G Xcode -DCMAKE_BUILD_TYPE=Release -DAPPLE_TARGET_DEVICE=ios -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
+          df -h .
+
+      - name: Compile and install bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project "$RUNNER_TEMP/build_ios/Blender.xcodeproj" -target install -configuration Release -sdk iphoneos -jobs 2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" PRODUCT_BUNDLE_IDENTIFIER=org.m5edition.blender build > "$RUNNER_TEMP/m5-xcode.log" 2>&1 || { tail -n 180 "$RUNNER_TEMP/m5-xcode.log"; exit 1; }
+          tail -n 50 "$RUNNER_TEMP/m5-xcode.log"
+          df -h .
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/m5-output"
+          app="$RUNNER_TEMP/build_ios/bin/Release/Blender.app"
+          test -f "$app/Info.plist"
+          zsh release/ios/tools/package_ipa.sh "$app" "$RUNNER_TEMP/m5-output/Blender-M5.ipa"
+          unzip -tq "$RUNNER_TEMP/m5-output/Blender-M5.ipa"
+          cd "$RUNNER_TEMP/m5-output"
+          shasum -a 256 Blender-M5.ipa > SHA256.txt
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-M5-unsigned
+          path: |
+            ${{ runner.temp }}/m5-output/Blender-M5.ipa
+            ${{ runner.temp }}/m5-output/SHA256.txt
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Report disk and last build messages
+        if: always()
+        shell: bash
+        run: |
+          df -h .
+          if [ -f "$RUNNER_TEMP/m5-xcode.log" ]; then
+            tail -n 100 "$RUNNER_TEMP/m5-xcode.log"
+          fi
