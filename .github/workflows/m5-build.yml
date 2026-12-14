@@ -91,6 +91,30 @@ jobs:
             exit 1
           fi
 
+      - name: Relocate iOS dependency metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path("lib/ios_arm64").resolve()
+          old = b"/Users/arshlevon/Developer/build_ios_5.3/deps_arm64/Release/"
+          new = (str(root) + "/").encode()
+          assert (root / "png/include/png.h").is_file(), "Missing iOS PNG headers"
+          changes = 0
+          for p in root.rglob("*"):
+              if p.is_symlink() or not p.is_file():
+                  continue
+              if p.suffix.lower() not in {".cmake", ".pc", ".la"}:
+                  continue
+              data = p.read_bytes()
+              if old in data:
+                  p.write_bytes(data.replace(old, new))
+                  print("Relocated:", p.relative_to(root))
+                  changes += 1
+          print("Relocated dependency metadata files:", changes)
+          PY
+
       - name: Configure original port without Apple signing
         shell: bash
         run: |
